@@ -8,6 +8,7 @@ __pycache__/
 # Data files
 data/*.csv
 data/*.parquet
+data/energy_ml_parquet/
 
 # Spark
 spark-warehouse/
