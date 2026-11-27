@@ -1108,20 +1108,16 @@ The project uses the following technologies:
 | Docker Compose | Multi-container environment management | Completed |
 | Apache Hadoop HDFS | Distributed data storage and replication | Completed |
 | Jupyter Notebook | Interactive development and experimentation | Completed |
-| Apache Kafka | Message ingestion and streaming | Integrated and tested |
-| Spark Structured Streaming | Continuous stream processing | In progress |
-| kafka-python | Python-based Kafka producer | Implemented and tested |
-| Kubernetes | Container orchestration | Planned |
 
-The project currently supports batch processing using Spark and HDFS, alongside initial Kafka and Spark Structured Streaming integration.
+The `main` branch contains the batch-processing part of the project: data exploration, Spark data processing, Spark ML, and HDFS integration (notebooks 01 to 03).
 
-The continuous simulated streaming pipeline is currently under development. Kubernetes deployment remains a future extension.
+The Kafka and Spark Structured Streaming work is developed separately on the `kafka-streaming` branch.
 
 ---
 
 # 14. Project Structure
 
-The current project structure is:
+The project structure on the `main` branch is:
 
 ```text
 Energy_project/
@@ -1131,10 +1127,9 @@ Energy_project/
 │
 ├── notebooks/
 │   ├── 01_Energy_Data_Exploration.ipynb
-│   ├── 02_Spark_Data_Processing.ipynb
-│   ├── 03_Spark_ML.ipynb
-│   ├── 04_Kafka_Streaming.ipynb
-│   └── 05_Kafka_Continuous_Streaming.ipynb
+│   ├── 02_Spark_Data_Processing_Part1.ipynb
+│   ├── 02_Spark_Data_Processing_Part2.ipynb
+│   └── 03_Spark_ML.ipynb
 │
 ├── docker/
 │   ├── Dockerfile
@@ -1144,10 +1139,6 @@ Energy_project/
 │       ├── hdfs-site.xml
 │       └── storage/
 │
-├── kafka/
-│
-├── kubernetes/
-│
 └── README.md
 ```
 
@@ -1155,124 +1146,7 @@ The HDFS storage directories are managed through Docker named volumes.
 
 ---
 
-# 15. Kafka and Spark Structured Streaming
-
-This stage extends the original batch-processing architecture by introducing Kafka-based message ingestion and Spark Structured Streaming.
-
-The objective is to simulate the continuous arrival of electricity-consumption measurements using historical RTE data.
-
-## 15.1 Kafka Configuration
-
-Apache Kafka was deployed as part of the Docker environment.
-
-A Kafka topic named `energy-consumption` was created with:
-
-- One partition.
-- Replication factor of 1.
-
-The topic is used to receive electricity-consumption messages.
-
-A Python producer was implemented using the `kafka-python` library. Messages are serialized into JSON before being sent to Kafka.
-
-Each message contains:
-
-| Field | Description | Data type |
-|---|---|---|
-| `timestamp` | Timestamp of the electricity measurement | String |
-| `consumption_mw` | Electricity consumption in megawatts | Float |
-
-## 15.2 Kafka Producer Testing
-
-The Python producer was tested by sending manually generated messages and historical RTE electricity-consumption records.
-
-Ten historical records were successfully sent to Kafka, with a one-second delay between messages to simulate data arriving over time.
-
-The messages were verified using a Kafka console consumer.
-
-This confirmed that the Python producer could successfully publish JSON messages to the Kafka topic.
-
-## 15.3 Spark Integration with Kafka
-
-Spark was configured with the Kafka connector:
-
-```text
-org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0
-```
-
-Two approaches were tested:
-
-- **Batch ingestion:** Existing Kafka messages were read using `spark.read`.
-- **Streaming ingestion:** New messages were consumed using `spark.readStream`.
-
-Kafka initially provides message values as binary data. These values were decoded into strings and parsed from JSON using a predefined Spark schema.
-
-The resulting Spark DataFrame contains structured `timestamp` and `consumption_mw` columns.
-
-## 15.4 Spark Structured Streaming Testing
-
-A Spark Structured Streaming query was created to continuously consume messages from the `energy-consumption` topic.
-
-The parsed messages were displayed using the console sink.
-
-Manually generated test messages were successfully detected by Spark, confirming that Structured Streaming could receive and process incoming Kafka messages.
-
-## 15.5 Kafka to HDFS Integration
-
-The streaming DataFrame was connected to an HDFS Parquet sink.
-
-The output directory is:
-
-```text
-hdfs://namenode:9000/energy/streaming
-```
-
-A checkpoint directory was configured:
-
-```text
-hdfs://namenode:9000/energy/checkpoints/kafka_stream
-```
-
-The checkpoint stores streaming progress information and supports recovery of the streaming query.
-
-During implementation, HDFS directory permissions were configured to allow the Spark/Jupyter user to write to the streaming and checkpoint directories.
-
-The Kafka-to-HDFS streaming query successfully wrote incoming messages in Parquet format.
-
-## 15.6 HDFS Streaming Output Verification
-
-The generated Parquet output was successfully read back from HDFS using Spark.
-
-The verification confirmed that:
-
-- Streaming output files were created in HDFS.
-- Parquet data could be read using Spark.
-- The configured HDFS checkpoint directory was used.
-
-This demonstrated the integration of Kafka, Spark Structured Streaming, and HDFS.
-
-## 15.7 Continuous Simulated Streaming Development
-
-A separate notebook, `05_Kafka_Continuous_Streaming.ipynb`, was created to develop a continuous ingestion workflow using the historical RTE dataset.
-
-The dataset was prepared for simulated streaming:
-
-- Original dataset loaded with 514,272 observations.
-- Missing consumption measurements removed.
-- 257,135 valid consumption observations retained.
-- Records sorted chronologically.
-- JSON messages prepared with timestamp and consumption values.
-
-The producer was tested by replaying the first ten historical records into Kafka with a one-second delay.
-
-Spark was then initialized with the Kafka connector and connected to the `energy-consumption` topic using Structured Streaming.
-
-The Kafka message values were successfully selected and decoded from binary to string.
-
-**Current status:** Dataset preparation, producer testing, Spark session initialization, Kafka streaming connection, and message decoding have been completed. JSON parsing and the complete continuous producer-to-Spark-to-HDFS integration remain in progress.
-
----
-
-# 16. Current Project Status
+# 15. Current Project Status
 
 ## Completed
 
@@ -1306,102 +1180,10 @@ The Kafka message values were successfully selected and decoded from binary to s
 - [x] HDFS fault-tolerance test performed.
 - [x] Dataset accessibility verified during a DataNode failure.
 - [x] DataNode restarted and HDFS recovery verified.
-- [x] Kafka deployed and configured using Docker.
-- [x] Kafka topic `energy-consumption` created.
-- [x] Python Kafka producer implemented.
-- [x] Manually generated test messages sent to Kafka.
-- [x] Ten historical RTE records sent to Kafka.
-- [x] Kafka messages verified using the console consumer.
-- [x] Spark Kafka connector configured.
-- [x] Kafka messages read using Spark batch processing.
-- [x] Kafka JSON messages decoded and parsed in the batch test.
-- [x] Spark Structured Streaming connected to Kafka.
-- [x] Streaming messages tested using the console sink.
-- [x] Kafka-to-HDFS Parquet streaming implemented and tested.
-- [x] HDFS streaming output read back and verified.
-- [x] HDFS checkpoint directory configured.
-- [x] Separate continuous streaming notebook created.
-- [x] Historical streaming dataset prepared with 257,135 valid records.
-- [x] Ten-record producer replay tested in the continuous streaming notebook.
-- [x] Spark connected to Kafka using Structured Streaming in the continuous streaming notebook.
-- [x] Kafka message values decoded from binary to string.
-
-## In Progress
-
-- [ ] Parse the decoded Kafka JSON messages in the continuous streaming notebook.
-- [ ] Run the historical producer and Spark streaming consumer together.
-- [ ] Complete the continuous Kafka-to-Spark-to-HDFS pipeline.
-- [ ] Verify continuous ingestion and Parquet persistence.
-- [ ] Test checkpoint recovery and streaming fault tolerance.
 
 ## Next Stages
 
-- [ ] Integrate streaming data with downstream Spark processing and ML workflows.
-- [ ] Evaluate the streaming pipeline's throughput and reliability.
+- [ ] Kafka ingestion and Spark Structured Streaming (in progress on the `kafka-streaming` branch).
 - [ ] Deploy application components using Kubernetes.
 - [ ] Integrate all components into a complete Big Data architecture.
 - [ ] Finalize project documentation and presentation.
-
----
-
-# 17. Future Architecture
-
-The target architecture extends the existing batch-processing workflow with simulated streaming ingestion.
-
-```text
-                 RTE éCO2mix Dataset
-                          |
-              +-----------+-----------+
-              |                       |
-              v                       v
-          HDFS Storage           Python Producer
-          (Batch Data)                 |
-              |                        v
-              |                  Apache Kafka
-              |                        |
-              v                        v
-         Apache Spark          Spark Structured
-         (Batch Processing)       Streaming
-              |                        |
-              |                        v
-              |                   HDFS / Parquet
-              |                        |
-              +-----------+------------+
-                          |
-                          v
-                      Spark MLlib
-                          |
-                          v
-                Consumption Prediction
-                          |
-                          v
-                      Evaluation
-                          |
-                          v
-                Kubernetes Deployment
-```
-
-The architecture combines two ingestion paths:
-
-- **Batch path:** Historical RTE data is stored in HDFS and processed using Apache Spark.
-- **Streaming path:** Historical records are replayed by a Python producer into Kafka, consumed by Spark Structured Streaming, and stored in HDFS as Parquet files.
-
-Both paths provide data for downstream processing and machine-learning workflows.
-
-The current implementation has completed batch processing, HDFS storage and replication, Spark ML experiments, HDFS fault-tolerance testing, and initial Kafka-to-HDFS streaming integration.
-
-The complete continuous streaming workflow, downstream ML integration, and Kubernetes deployment remain under development or planned.
-
----
-
-### Next Stage
-
-The next stage is to complete the continuous simulated streaming pipeline in:
-
-```text
-05_Kafka_Continuous_Streaming.ipynb
-```
-
-The next implementation steps are to parse the decoded JSON messages, start the Spark streaming query, and replay historical RTE records continuously into Kafka while Spark consumes and stores them in HDFS.
-
-After validating the complete pipeline, the project will move to checkpoint recovery testing, streaming reliability evaluation, downstream ML integration, and Kubernetes deployment.
