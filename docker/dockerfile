@@ -1,0 +1,10 @@
+FROM jupyter/pyspark-notebook:latest
+
+USER root
+
+RUN pip install --no-cache-dir \
+    pandas \
+    matplotlib \
+    seaborn
+
+USER ${NB_UID}
