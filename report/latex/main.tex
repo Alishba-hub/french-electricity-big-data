@@ -1,0 +1,414 @@
+%!TEX encoding = UTF-8
+% ============================================================
+%  Forecasting French Electricity Consumption with PySpark
+%  Introduction to Big Data -- Project report
+%  Compile with pdfLaTeX (Overleaf default).
+%  Expected images: images/logo.png, images/IMT.png and figures/*.png
+% ============================================================
+\documentclass[12pt, a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage{geometry}
+\usepackage{fancyhdr}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage{tocloft}
+\usepackage{ragged2e}
+\usepackage{xurl}
+\usepackage{enumitem}
+\usepackage[table]{xcolor}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{hyperref}
+\usepackage{bookmark}
+
+% --- Links and PDF metadata ---
+\hypersetup{
+    hyperfootnotes=true,
+    colorlinks=true,
+    linkcolor=black,
+    anchorcolor=black,
+    citecolor=black,
+    filecolor=black,
+    menucolor=black,
+    urlcolor=black,
+    bookmarksnumbered=true,
+    pdftitle={Forecasting French Electricity Consumption with PySpark},
+    pdfauthor={Alishba Hassan et al.}
+}
+
+% --- Layout ---
+\geometry{margin=2.5cm}
+\setstretch{1.15}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+\emergencystretch=1.5em
+
+% --- Page numbers centred at the bottom ---
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+
+% --- Footnotes: slightly tighter ---
+\setlength{\footnotesep}{0.8\baselineskip}
+
+% --- Lists ---
+\setlist[enumerate]{itemsep=0.3em, parsep=0.3em}
+\setlist[itemize]{itemsep=0.3em, parsep=0.3em}
+
+% --- Colours ---
+\definecolor{headerblue}{RGB}{231,238,244}
+\definecolor{spark}{HTML}{E25A1C}
+\definecolor{grid}{HTML}{1F4E79}
+\definecolor{soft}{HTML}{EEF3F8}
+
+% --- Captions ---
+\captionsetup[table]{font={small,it}, labelfont={small,it}, skip=6pt}
+\captionsetup[figure]{font={small,it}, labelfont={small,it}, skip=6pt}
+
+\newcolumntype{L}[1]{>{\RaggedRight\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\RaggedRight\arraybackslash}X}
+
+\begin{document}
+
+% ============================================================
+% Title page
+% ============================================================
+\begin{titlepage}
+
+    \begin{flushright}
+        \vspace*{-1cm}
+        \includegraphics[width=0.4\textwidth]{images/logo.png}
+    \end{flushright}
+
+    \vspace{2cm}
+    \centering
+    {\bfseries\Huge Introduction to Big Data \par}
+    \vspace{0.6cm}
+    {\Large\itshape Forecasting French Electricity Consumption with PySpark \par}
+    \vspace{1.5cm}
+
+    {\large
+    \textbf{Alishba HASSAN}, \textbf{Kerthiraj MANIVANNAN SASIKALA}
+    }\par\vspace{1cm}
+
+    {\Large \textbf{A Spark Processing Chain and Machine-Learning Pipeline on RTE \'eCO2mix Data}}\par
+    \vspace{0.4cm}
+    {\large December 2026}\par
+
+    \vfill
+    \begin{minipage}{0.3\textwidth}
+        \includegraphics[width=\linewidth]{images/IMT.png}
+    \end{minipage}\hfill
+    \begin{minipage}{0.5\textwidth}
+        \raggedleft
+        \textbf{IMT Atlantique}\\
+        Bretagne-Pays de la Loire\\
+        École Mines-Télécom
+    \end{minipage}
+
+\end{titlepage}
+
+\newpage
+
+% ============================================================
+% Report
+% ============================================================
+
+% ------------------------------------------------------------
+\section{Context and Objective}
+
+RTE (\textit{Réseau de Transport d'Électricité}) operates the French high-voltage
+grid. Electricity cannot be stored at large scale, so \textbf{production must
+match consumption at every moment}. RTE publishes consumption forecasts the day
+before (\textbf{J-1}) and on the same day (\textbf{J}); every forecast error has
+to be covered in real time by expensive, often carbon-intensive means.
+
+\textbf{Objective.} Build a machine-learning processing pipeline in Apache Spark
+that \textit{predicts the actual national consumption (MW) of each half-hour
+from RTE's forecasts and calendar features}, compare two algorithms, and check
+whether the Spark model improves on RTE's own forecasts. Everything runs in
+PySpark 3.5 (local mode, 8 cores) inside Docker, in three notebooks.
+
+% ------------------------------------------------------------
+\section{The CSV Dataset}
+
+We use RTE's \textbf{\'eCO2mix national} dataset\footnote{RTE (2026),
+\textit{Données éCO2mix nationales consolidées et définitives}, data.gouv.fr,
+file \texttt{eco2mix-national-cons-def.csv}.}: one semicolon-separated CSV file
+of \textbf{82~MB}, \textbf{514,272 rows $\times$ 37 columns}, one row every
+15 minutes from 1 January 2012 to 31 August 2026.
+
+\begin{itemize}[itemsep=0.1em, parsep=0.1em]
+  \item \textbf{Columns:} actual consumption (the target), the two RTE forecasts
+        J-1 and J, production by source (nuclear, wind, solar, hydro, gas, ...),
+        commercial exchanges with neighbouring countries, CO$_2$ intensity, and
+        date/time columns (timestamps stored in UTC).
+  \item \textbf{Quality findings (Notebook 01, all in Spark):} consumption is
+        missing in 50\,\% of the rows because it is only published every
+        30 minutes (257,135 complete rows remain); two numeric columns contain
+        the text \texttt{"ND"} (28 and 17,570 values), converted to
+        \texttt{null}; 60 duplicated timestamps and 14 gaps of 1~h~15 match the
+        daylight-saving clock changes, so all calendar features are computed in
+        French local time; there are no duplicated rows.
+  \item \textbf{Patterns:} consumption averages 52,890~MW (29,124 to
+        102,098~MW), with strong daily and seasonal cycles
+        (Figure~\ref{fig:profiles}). RTE's forecasts are 0.99 correlated with
+        it, which makes them the strongest features.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{figures/hourly_profile.png}\end{subfigure}\hfill
+\begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{figures/monthly_profile.png}\end{subfigure}
+\caption{Average consumption by time of day and by month, aggregated by Spark (only the small results are plotted with Matplotlib).}
+\label{fig:profiles}
+\end{figure}
+
+\textbf{Target and features.} Target: \texttt{Consommation\_MW}. Features: the
+two RTE forecasts and \texttt{Hour}, \texttt{DayOfWeek}, \texttt{Month}. Production,
+exchanges and CO$_2$ are measured at the same time as consumption and are not
+known in advance, so using them would be \textbf{data leakage}.
+
+% ------------------------------------------------------------
+\section{The Processing Pipeline}
+
+\subsection{Processing chain}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.25cm,
+  box/.style={draw=grid, fill=soft, rounded corners=3pt, text width=2.3cm,
+              minimum height=1.5cm, align=center, font=\scriptsize},
+  arrow/.style={-{Stealth[length=2mm]}, thick, draw=grid}
+]
+\node[box] (a) {\textbf{Raw CSV}\\514,272 rows\\local or HDFS};
+\node[box, right=of a] (b) {\textbf{Exploration}\\quality checks,\\statistics\\\textit{Notebook 01}};
+\node[box, right=of b] (c) {\textbf{Spark SQL prep}\\Paris time, clean\\target $\rightarrow$ Parquet\\\textit{Notebook 02-P1}};
+\node[box, right=of c] (d) {\textbf{ML Pipeline}\\2 Transformers\\+ 2 Estimators\\\textit{Notebook 02-P2}};
+\node[box, right=of d] (e) {\textbf{Evaluation}\\4 time folds,\\2026 test\\\textit{Notebook 02-P2}};
+\draw[arrow] (a) -- (b); \draw[arrow] (b) -- (c); \draw[arrow] (c) -- (d); \draw[arrow] (d) -- (e);
+\end{tikzpicture}
+\caption{The processing chain, entirely in Apache Spark. Notebook 03 runs the same steps on data read from HDFS.}
+\label{fig:chain}
+\end{figure}
+
+Part 1 of Notebook 02 removes the rows without a target, converts the
+timestamps to \texttt{Europe/Paris}, caches the clean dataset and writes it to
+\textbf{Parquet partitioned by year} (82~MB $\rightarrow$ 4.7~MB). Part 2 reads
+this Parquet dataset and builds the Spark ML pipeline.
+
+\subsection{Transformers, Estimators and the Pipeline}
+
+In Spark ML, a \textbf{Transformer} turns a DataFrame into another one with
+\texttt{transform()} and learns nothing; an \textbf{Estimator} learns from data
+with \texttt{fit()} and returns a fitted model, which is itself a Transformer.
+A \textbf{Pipeline} chains the stages in order. Our pipeline has four stages:
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{c >{\RaggedRight\arraybackslash}p{2.7cm} >{\RaggedRight\arraybackslash}p{2.1cm} Y >{\RaggedRight\arraybackslash}p{3.3cm}}
+\toprule
+\rowcolor{headerblue}
+\textbf{\#} & \textbf{Stage} & \textbf{Type} & \textbf{Role} & \textbf{Output (first 2022 row)} \\
+\midrule
+1 & \texttt{SQLTransformer} & Transformer & SQL query adding \texttt{Hour}, \texttt{DayOfWeek}, \texttt{Month} from the local timestamp & 23:30 $\rightarrow$ 23, 0, 12 \\
+2 & \texttt{VectorAssembler} & Transformer & packs the 5 feature columns into one \texttt{features} vector & [60500, 60700, 23, 0, 12] \\
+3 & \texttt{StandardScaler} & Estimator & \texttt{fit()} learns mean and standard deviation on the training years only & [1.64, 1.77, 1.08, 1.00, 1.59] \\
+4 & \texttt{LinearRegression} / \texttt{RandomForestRegressor} & Estimator & \texttt{fit()} learns the regression model; outputs \texttt{prediction} & 74,171~MW (actual 76,651) \\
+\bottomrule
+\end{tabularx}
+\caption{The four stages of the Spark ML pipeline, with real outputs from Notebook 02-P2.}
+\label{tab:pipeline}
+\end{table}
+
+\texttt{pipeline.fit(train)} runs the Transformers, fits the two Estimators in
+order and returns a \texttt{PipelineModel} made of four Transformers
+(\texttt{SQLTransformer}, \texttt{VectorAssembler}, \texttt{StandardScalerModel},
+regression model). One \texttt{transform()} call then produces the predictions.
+The pipeline (i) prevents leakage, because the scaler statistics come from the
+training data only; (ii) applies exactly the same steps to every fold; and
+(iii) is saved and reloaded as one object: new data only needs a timestamp and
+the two forecasts. The \texttt{SQLTransformer} reproduces the calendar features
+of Part 1 exactly (0 differing rows).
+
+\subsection{The two machine-learning algorithms}
+
+\begin{itemize}[itemsep=0.1em, parsep=0.1em]
+  \item \textbf{Linear Regression}: a fast, interpretable \textbf{baseline}.
+        Consumption is almost linear in the RTE forecasts.
+  \item \textbf{Random Forest Regressor} (50 trees, depth 10): an ensemble of
+        decision trees that captures \textbf{non-linear effects and
+        interactions} (e.g.\ winter evenings), which suit the calendar features.
+        Its trees are trained in parallel by Spark.
+\end{itemize}
+
+\subsection{Evaluation method and metrics}
+
+\textbf{Expanding-window validation.} Random splits would put future data in
+the training set, so the split follows time. Each fold trains a new model on
+all years up to $N$ and validates it on year $N+1$:
+2012--2021 $\rightarrow$ 2022, \dots, 2012--2024 $\rightarrow$ 2025 (4 folds).
+The scores are averaged to choose the algorithm. The chosen algorithm is then
+retrained on 2012--2025 and evaluated \textbf{once} on the 2026 test set
+(11,663 rows). Both approaches use the same folds and the same
+\texttt{RegressionEvaluator} with three metrics ($y$: actual, $\hat{y}$: prediction):
+
+\begin{itemize}[itemsep=0.1em, parsep=0.1em]
+  \item \textbf{MAE} $= \frac{1}{n}\sum|y-\hat{y}|$: average error in MW, our
+        main metric, directly comparable to RTE's forecast error.
+  \item \textbf{RMSE} $= \sqrt{\frac{1}{n}\sum(y-\hat{y})^2}$: penalises large
+        errors, i.e.\ the peaks that matter most for the grid.
+  \item \textbf{R$^2$}: share of the variance explained (1 = perfect). It is
+        high for every model because the forecasts are already good, so it is
+        not used alone.
+\end{itemize}
+
+% ------------------------------------------------------------
+\section{Results}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabular}{lrrrrr}
+\toprule
+\rowcolor{headerblue}
+& \multicolumn{3}{c}{\textbf{Validation 2022--2025 (average)}} & \multicolumn{2}{c}{\textbf{Test 2026}} \\
+\rowcolor{headerblue}
+\textbf{Model} & \textbf{MAE} & \textbf{RMSE} & \textbf{R$^2$} & \textbf{MAE} & \textbf{R$^2$} \\
+\midrule
+Linear Regression & 975.12 & 1,256.77 & 0.9855 & -- & -- \\
+\textbf{Random Forest} (selected) & \textbf{846.46} & \textbf{1,078.45} & \textbf{0.9893} & \textbf{1,018.48} & \textbf{0.9831} \\
+\midrule
+Tuned Random Forest (depth 12) & 829.54 & -- & -- & 997.63 & 0.9838 \\
+Random Forest + lag/holiday features & 819.51 & 1,050.14 & 0.9899 & 975.27 & 0.9838 \\
+\midrule
+RTE forecast J (official) & 1,096.98 & -- & -- & 1,342.13 & -- \\
+RTE forecast J-1 (official) & 1,244.81 & -- & -- & 1,421.75 & -- \\
+\bottomrule
+\end{tabular}
+\caption{Results (MAE and RMSE in MW), all computed in Notebook 02-P2.}
+\label{tab:results}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Comparison of the two approaches.} Random Forest beats Linear
+        Regression on \textbf{all four folds} (average MAE 13\,\% lower, RMSE
+        14\,\% lower) and is selected. Retrained on 2012--2025, it reaches an
+        MAE of 1,018~MW and R$^2$ = 0.983 on unseen 2026 data.
+  \item \textbf{Against RTE.} On 2026, its MAE is 24\,\% lower than RTE's
+        same-day forecast J (Figure~\ref{fig:rte}). The forecasts remain its
+        main inputs (feature importances 0.52 and 0.34); the model corrects
+        their systematic errors by hour, weekday and month.
+  \item \textbf{Residuals.} The mean residual is +621~MW: the model
+        underestimates. The largest errors occur in the cold spell of early
+        January 2026 and on public holidays.
+  \item \textbf{Improvements.} Lag features (consumption 24~h and 7~days
+        earlier, built with a time-range window) and a holiday flag (broadcast
+        join) reduce the test MAE by 4\,\%; tuning with \texttt{ParamGridBuilder}
+        (6 combinations $\times$ 4 folds = 24 models) by 2\,\%. Tree depth
+        matters most. The lags cannot anticipate a sudden cold peak:
+        temperature data is the next feature to add.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar, width=0.75\linewidth, height=4.6cm,
+  xlabel={MAE on the 2026 test set (MW)}, xlabel style={font=\small},
+  symbolic y coords={RF + lag features, Tuned RF, Random Forest, RTE forecast J, RTE forecast J-1},
+  ytick={RF + lag features, Tuned RF, Random Forest, RTE forecast J, RTE forecast J-1},
+  bar shift=0pt, xmin=0, xmax=1650, bar width=8pt, enlarge y limits=0.15,
+  nodes near coords, nodes near coords align={horizontal},
+  every node near coord/.append style={font=\scriptsize},
+  axis lines*=left, xmajorgrids, grid style={gray!25},
+  tick label style={font=\scriptsize}
+]
+\addplot[fill=grid!80, draw=none] coordinates {(975,RF + lag features) (998,Tuned RF) (1018,Random Forest)};
+\addplot[fill=spark!85, draw=none] coordinates {(1342,RTE forecast J) (1422,RTE forecast J-1)};
+\end{axis}
+\end{tikzpicture}
+\caption{Our Spark ML models (blue) vs RTE's published forecasts (orange), January--August 2026.}
+\label{fig:rte}
+\end{figure}
+
+% ------------------------------------------------------------
+\section{Spark Design Choices and Measurements}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{>{\bfseries\RaggedRight\arraybackslash}p{3.3cm} Y}
+\toprule
+\rowcolor{headerblue}
+Choice & \textbf{Reason and measurement (best of 3 runs)} \\
+\midrule
+DataFrames, not RDDs & same yearly average: 0.60~s vs 4.18~s with RDD \texttt{map}/\texttt{reduceByKey} (7$\times$ faster, Catalyst optimiser) \\
+Built-in functions, no UDFs & \texttt{F.hour}: 0.30~s; Pandas UDF 0.86~s; Python UDF 3.16~s (10.7$\times$ slower) \\
+Parquet partitioned by year & read in 2.36~s vs 6.16~s for the CSV; filtering a year reads only its folder (partition pruning) \\
+\texttt{cache()} & the dataset is reused by every fold and model: \texttt{count()} 1.77~s $\rightarrow$ 0.88~s \\
+Shuffle partitions / AQE & \texttt{groupBy(Month, Hour)} gives only 288 groups: 1.96~s with 200 partitions, 0.26~s with 8, 0.45~s with AQE \\
+Window + broadcast join & \texttt{rangeBetween} on the timestamp finds exactly 24~h / 7~days earlier despite clock changes; the small holiday table is broadcast, so the large table is not shuffled \\
+Time-based tuning & \texttt{ParamGridBuilder} with our own time folds; \texttt{CrossValidator} uses random folds \\
+Driver memory 4~GB & Random Forest training exceeded the 1~GB default \\
+\bottomrule
+\end{tabularx}
+\caption{Main Spark choices of the pipeline (Notebook 02-P1 for the timings).}
+\label{tab:perf}
+\end{table}
+
+% ------------------------------------------------------------
+\section{Conclusion and Perspectives}
+
+We built a complete, reproducible pipeline in Apache Spark: a CSV dataset
+explored and cleaned with DataFrames and Spark SQL, stored as Parquet, and a
+Spark ML \texttt{Pipeline} with two Transformers (\texttt{SQLTransformer},
+\texttt{VectorAssembler}) and two Estimators (\texttt{StandardScaler}, the
+regression model), evaluated with MAE, RMSE and R$^2$ on four time folds. Random
+Forest beats Linear Regression and predicts 2026 consumption with an MAE of
+about 1,000~MW, 24\,\% better than RTE's same-day forecast. Feature
+engineering helped more than tuning, and the trained pipeline is saved as one
+\texttt{PipelineModel}.
+
+\textbf{Big Data perspective.} At 82~MB the volume is small, but the data
+arrives every 15 minutes and needed real cleaning. The design scales unchanged
+to larger data. Notebook 03 reads the same CSV from an HDFS cluster
+(1 NameNode, 2 DataNodes, replication 2) and still returns all 514,272 rows with
+one DataNode stopped; its Random Forest with Spark's default depth of 5 reaches
+an MAE of 1,107~MW, consistent with our tuning result that shallow trees are
+less accurate. \textbf{Next steps:} temperature data, the regional
+\'eCO2mix dataset, and real-time scoring with the saved \texttt{PipelineModel}.
+
+% ============================================================
+% References
+% ============================================================
+\section*{References}
+
+\begin{list}{}{%
+    \setlength{\leftmargin}{1cm}%
+    \setlength{\itemindent}{-1cm}%
+    \setlength{\itemsep}{0.4em}%
+    \setlength{\parsep}{0pt}}
+    \small
+    \item RTE. (2026). \textit{Données éCO2mix nationales consolidées et définitives} [Data set, file eco2mix-national-cons-def.csv]. data.gouv.fr. \url{https://www.data.gouv.fr/datasets/donnees-eco2mix-nationales-consolidees-et-definitives}
+    \item Apache Spark. (2023). \textit{MLlib: Main Guide, ML Pipelines} (version 3.5). \url{https://spark.apache.org/docs/3.5.0/ml-pipeline.html}
+\end{list}
+
+\end{document}

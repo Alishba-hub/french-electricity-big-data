@@ -84,45 +84,38 @@ Each row represents an observation of the French electricity system at a particu
 
 ## 3.2 Data Types
 
-The dataset contains both categorical/date-related variables and numerical electricity measurements.
+The CSV file was read with Spark's `inferSchema` option, which scans the file
+and assigns a type to each column.
 
-Most electricity-related measurements are correctly recognized by Pandas as numerical variables (`int64` or `float64`).
+Most electricity measurements are recognised as `integer`. Two columns that
+represent numerical measurements were read as `string`:
 
-The following variables were initially recognized as `object`:
-
-- `Périmètre`
-- `Nature`
-- `Date`
-- `Heure`
-- `Date et Heure`
 - `Ech. comm. Allemagne-Belgique (MW)`
 - `Gaz - Cogénération (MW)`
 
-The first five variables are expected to be textual or date/time variables.
-
-However, `Ech. comm. Allemagne-Belgique (MW)` and `Gaz - Cogénération (MW)` represent numerical electricity measurements but were initially stored as `object`.
-
-These two columns were investigated and found to contain a mixture of numerical values and the special value `ND`.
-
-They were converted using:
+They contain a mixture of numbers and the special value `ND` (28 and 17,570
+values). They were converted with:
 
 ```python
-pd.to_numeric(..., errors="coerce")
+df.withColumn(column, F.col(column).cast("double"))
 ```
 
-The `ND` values were converted to `NaN`.
+The `ND` values become `null`, which Spark aggregations ignore.
 
-After conversion, both variables are stored as `float64`.
+The `Heure` column (for example `23:45`) was read as a timestamp on today's
+date; only the time of day is meaningful, so it is kept as `HH:mm` text.
 
 ### Final Data Types
 
 After cleaning:
 
-- **30 variables** are stored as `float64`
-- **2 variables** are stored as `int64`
-- **5 variables** remain as `object` because they contain categorical, date, or time information
+- **30 variables** are stored as `integer`
+- **2 variables** are stored as `double`
+- **3 variables** are stored as `string` (`Périmètre`, `Nature`, `Heure`)
+- `Date` is stored as `date` and `Date et Heure` as `timestamp`
 
-Correct data types are important because machine-learning algorithms and Spark transformations require numerical variables to be represented correctly.
+Correct data types are important because Spark aggregations and Spark ML
+require numerical variables to be represented correctly.
 
 ---
 
@@ -304,26 +297,19 @@ However, the actual consumption measurements are generally available every 30 mi
 
 ## 4.4 Date and Time Conversion
 
-The `Date et Heure` variable was initially stored as an `object`.
-
-It was converted using:
+Spark's `inferSchema` reads `Date et Heure` directly as a `timestamp`.
+The Spark session time zone is set to UTC:
 
 ```python
-df["Date et Heure"] = pd.to_datetime(df["Date et Heure"])
-```
-
-The resulting data type is:
-
-```text
-datetime64[ns, UTC]
+spark.conf.set("spark.sql.session.timeZone", "UTC")
 ```
 
 The original timestamps are therefore represented in UTC.
 
 For calendar-based analysis such as daily, monthly, and weekly patterns, the timestamps were converted to the French local timezone:
 
-```text
-Europe/Paris
+```python
+F.from_utc_timestamp("Date et Heure", "Europe/Paris")
 ```
 
 This avoids assigning observations around midnight to the wrong French calendar date.
@@ -774,50 +760,23 @@ Final ML dataset:
 The final ML dataset is therefore ready for Spark-based machine-learning preparation.
 
 ---
-# 9. Spark Data Processing
+# 9. Spark Data Processing (Notebook 02 – Part 1)
 
-After completing the initial exploratory analysis using Pandas, the project moved to distributed data processing using **Apache Spark / PySpark**.
+The exploration (notebook 01) and all the processing are done with
+**Apache Spark / PySpark 3.5**, running in a Docker container with Jupyter
+(local mode, 8 cores). pandas and Matplotlib are only used to plot small
+results that Spark has already aggregated.
 
-The Spark environment was configured using Docker and Jupyter.
+## 9.1 Spark Data Loading
 
-## 9.1 Spark Environment
+The original CSV file was read into a Spark DataFrame with the header
+enabled, `;` as the separator and schema inference: **514,272 rows × 37 columns**.
 
-A Docker-based environment was created to provide a reproducible setup for Spark development.
+## 9.2 Data Cleaning and Feature Engineering
 
-The environment includes:
-
-- Apache Spark / PySpark
-- Jupyter Notebook
-- Docker and Docker Compose
-
-The Jupyter environment allows interactive execution of PySpark code and provides access to the project notebooks and dataset.
-
-## 9.2 Spark Data Loading
-
-The original RTE dataset was loaded into a Spark DataFrame.
-
-The original dataset contains:
-
-- **Rows:** 514,272
-- **Columns:** 37
-
-The dataset was read using the Spark CSV reader with:
-
-- Header enabled
-- Semicolon (`;`) as the separator
-- Schema inference enabled
-
-## 9.3 Data Cleaning and Feature Engineering
-
-The Spark processing stage included:
-
-- Selecting the relevant electricity-consumption and forecast variables.
-- Converting the timestamp column into a Spark timestamp.
-- Converting timestamps from UTC to the French local timezone (`Europe/Paris`).
-- Extracting time-based features.
-- Removing observations with missing target values.
-
-The following calendar features were created:
+- Selection of the target and the two RTE forecasts.
+- Conversion of the timestamps from UTC to French local time (`Europe/Paris`).
+- Calendar features in local time:
 
 | Feature | Description |
 |---|---|
@@ -825,107 +784,112 @@ The following calendar features were created:
 | `DayOfWeek` | Day of the week (Monday = 0, Sunday = 6) |
 | `Month` | Month of the year |
 
-The final selected features were:
+- Removal of the rows with a missing target: **257,135 rows** remain, with no
+  missing values in the ML columns.
 
-```text
-Forecast_J1_MW
-Forecast_J_MW
-Hour
-DayOfWeek
-Month
-```
+Target: `Consommation_MW`. Features: `Forecast_J1_MW`, `Forecast_J_MW`,
+`Hour`, `DayOfWeek`, `Month`.
 
-The target variable is:
+## 9.3 Caching and Parquet Storage
 
-```text
-Consommation_MW
-```
+- The clean dataset is **cached** because it is reused by every fold and model
+  (`count()`: 1.77 s → 0.88 s).
+- It is written as **Parquet, partitioned by year**
+  (`data/energy_ml_parquet`): 82 MB CSV → 4.7 MB, read in 2.36 s instead of
+  6.16 s, and a filter on one year only reads that year's folder (partition
+  pruning, shown with `explain()`).
+- The Parquet data is also queried with **Spark SQL** (`createOrReplaceTempView`).
 
-After removing observations with missing target values, the final dataset contained:
+## 9.4 Spark Performance Experiments
 
-**257,135 rows**
+Each operation was run 3 times on the cached dataset and the best time kept.
 
-The resulting Spark DataFrame was prepared for machine-learning workflows.
+| Comparison | Result | Consequence |
+|---|---|---|
+| RDD (`map` + `reduceByKey`) vs DataFrame (`groupBy` + `avg`) | 4.18 s vs 0.60 s | DataFrame 7× faster: used everywhere |
+| Python UDF / Pandas UDF / built-in `F.hour` | 3.16 / 0.86 / 0.30 s | Built-in functions only |
+| `groupBy(Month, Hour)` with 200 / 8 shuffle partitions / AQE | 1.96 / 0.26 / 0.45 s | 288 groups do not need 200 partitions; AQE merges them |
 
-## 9.4 Chronological Data Splitting
-
-Because electricity consumption is a time-dependent variable, the training and testing datasets were separated chronologically.
-
-The data before 1 January 2026 was used for training, while observations from 2026 were reserved for testing.
-
-| Dataset | Period | Rows |
-|---|---|---:|
-| Training | Before 2026-01-01 | 245,472 |
-| Testing | From 2026-01-01 | 11,663 |
-| Total | Available consumption observations | 257,135 |
-
-This approach prevents future observations from being randomly mixed into the training dataset.
+All versions return identical results; only the speed differs.
 
 ---
 
-# 10. Spark Machine Learning
+# 10. Spark Machine Learning (Notebook 02 – Part 2)
 
-The machine-learning implementation was developed using **Spark MLlib**.
+A supervised regression problem: predict the actual consumption (MW) of each
+half-hour. Part 2 reads the Parquet dataset from Part 1.
 
-The objective is to predict French electricity consumption using the two existing electricity forecasts and calendar-based features.
+## 10.1 Spark ML Pipeline
 
-This is a supervised regression problem.
+| # | Stage | Type | Role |
+|---|---|---|---|
+| 1 | `SQLTransformer` | **Transformer** | Adds `Hour`, `DayOfWeek`, `Month` from `LocalTimestamp` |
+| 2 | `VectorAssembler` | **Transformer** | Packs the 5 features into one `features` vector |
+| 3 | `StandardScaler` | **Estimator** | `fit()` learns mean / std on the training data only |
+| 4 | `LinearRegression` / `RandomForestRegressor` | **Estimator** | `fit()` learns the regression model → `prediction` |
 
-## 10.1 Feature Assembly
-
-Spark's `VectorAssembler` was used to combine the five selected input variables into a single feature vector.
-
-The resulting column is:
-
-```text
-features
-```
-
-This vector is used as input by the machine-learning algorithms.
+`pipeline.fit(train)` returns a `PipelineModel` made of four Transformers
+(`SQLTransformer`, `VectorAssembler`, `StandardScalerModel`, regression
+model); one `transform()` call produces the predictions. The scaler is fitted
+on the training years only, so no information leaks from the validation or
+test data. The `SQLTransformer` reproduces the Part 1 calendar features
+exactly (0 differing rows).
 
 ## 10.2 Machine-Learning Algorithms
 
-Two regression algorithms were implemented and evaluated:
+1. **Linear Regression**: simple, fast baseline.
+2. **Random Forest Regressor** (`numTrees=50`, `maxDepth=10`, `seed=42`):
+   captures non-linear effects such as winter evenings.
 
-1. Linear Regression
-2. Random Forest Regression
+## 10.3 Validation and Evaluation Metrics
 
-Both models were implemented using Spark ML pipelines.
+**Expanding-window validation**: each fold trains a new model on all years
+up to N and validates on year N+1.
 
-The Random Forest model uses 100 decision trees and a fixed random seed of 42.
+| Fold | Training | Validation |
+|---|---|---|
+| 1 | 2012–2021 | 2022 |
+| 2 | 2012–2022 | 2023 |
+| 3 | 2012–2023 | 2024 |
+| 4 | 2012–2024 | 2025 |
+| Final test | 2012–2025 (245,472 rows) | 2026 (11,663 rows, used once) |
 
-## 10.3 Spark ML Pipeline
+`RegressionEvaluator` computes **MAE** (main metric, error in MW), **RMSE**
+(penalises large errors) and **R²**.
 
-The implementation demonstrates important Spark ML concepts:
+## 10.4 Results
 
-- **Transformer:** `VectorAssembler` transforms the input columns into a feature vector.
-- **Estimator:** Regression algorithms learn model parameters from training data.
-- **Pipeline:** Combines the processing and machine-learning stages into a single workflow.
-- **Prediction:** The trained model generates electricity-consumption predictions.
-- **Evaluation:** Predictions are compared with actual consumption values.
+| Model | Validation MAE | Validation RMSE | Validation R² | Test MAE 2026 | Test R² 2026 |
+|---|---:|---:|---:|---:|---:|
+| Linear Regression | 975.12 | 1,256.77 | 0.9855 | – | – |
+| **Random Forest (selected)** | **846.46** | **1,078.45** | **0.9893** | **1,018.48** | **0.9831** |
+| Tuned Random Forest (`maxDepth=12`) | 829.54 | – | – | 997.63 | 0.9838 |
+| Random Forest + lag/holiday features | 819.51 | 1,050.14 | 0.9899 | 975.27 | 0.9838 |
+| RTE forecast J (official) | 1,096.98 | – | – | 1,342.13 | – |
+| RTE forecast J-1 (official) | 1,244.81 | – | – | 1,421.75 | – |
 
-## 10.4 Model Validation and Evaluation
+- Random Forest beats Linear Regression on all four folds and is selected.
+- On 2026 its MAE is 24% lower than RTE's same-day forecast J.
+- **Residuals:** mean +621 MW (the model underestimates); the largest errors
+  occur during the cold spell of early January 2026 and on public holidays.
+- **Feature importance:** Forecast J 0.52, Forecast J-1 0.34, Month 0.12.
 
-Chronological validation was used to compare the Linear Regression and Random Forest models.
+## 10.5 Improvements
 
-The expanding-window validation results were approximately:
+- **Lag features** with window functions: consumption 24 h and 7 days earlier
+  (`rangeBetween` on the timestamp, robust to clock changes).
+- **Public-holiday flag** with a **broadcast join** (no shuffle of the large table).
+- **Hyperparameter tuning** with `ParamGridBuilder`: 6 combinations × 4 time
+  folds = 24 models; `maxDepth` matters most.
 
-| Metric | Linear Regression | Random Forest |
-|---|---:|---:|
-| Average MAE | 975 MW | 854 MW |
-| Average RMSE | 1,257 MW | 1,091 MW |
-| Average R² | 98.55% | 98.91% |
+Lags and holidays reduce the test MAE by 4 %, tuning by 2 %. The lags cannot
+anticipate a sudden cold peak: temperature data is the next step.
 
-Random Forest achieved better average validation performance than Linear Regression.
+## 10.6 Model Persistence
 
-The final models were also evaluated on the separate 2026 test dataset.
-
-The earlier local Spark ML experiment showed that Random Forest achieved approximately:
-
-- **MAE:** 1,039 MW
-- **R²:** 98.18%
-
-These results indicate that the model can capture much of the variation in electricity consumption.
+The final pipeline is saved as one `PipelineModel` (`models/rf_energy_pipeline`)
+and reloaded with `PipelineModel.load()`; the reloaded model gives the same
+test MAE.
 
 ---
 
@@ -1036,7 +1000,7 @@ The R² score indicates that the model explains approximately 97.97% of the vari
 
 This experiment demonstrated the complete workflow from HDFS data retrieval to Spark ML model training and evaluation.
 
-These HDFS-based results are reported separately from the earlier local Spark ML experiment.
+This notebook tests the storage layer, so it uses Spark's default tree depth (`maxDepth=5`) and no scaler. Its MAE is therefore higher than the Part 2 model (1,018 MW, `maxDepth=10`), which matches the tuning result that depth-5 trees are less accurate.
 
 ---
 
@@ -1101,7 +1065,7 @@ The project uses the following technologies:
 | Technology | Purpose | Status |
 |---|---|---|
 | Python | Main programming language | Completed |
-| Pandas | Initial data exploration and dataset preparation | Completed |
+| Pandas / Matplotlib | Plotting small results already aggregated by Spark | Completed |
 | Apache Spark / PySpark | Distributed data processing | Completed |
 | Spark MLlib | Regression model training and evaluation | Completed |
 | Docker | Containerized development environment | Completed |
@@ -1111,7 +1075,6 @@ The project uses the following technologies:
 
 The `main` branch contains the batch-processing part of the project: data exploration, Spark data processing, Spark ML, and HDFS integration (notebooks 01 to 03).
 
-The Kafka and Spark Structured Streaming work is developed separately on the `kafka-streaming` branch.
 
 ---
 
@@ -1123,7 +1086,17 @@ The project structure on the `main` branch is:
 Energy_project/
 │
 ├── data/
-│   └── eco2mix-national-cons-def.csv
+│   ├── eco2mix-national-cons-def.csv
+│   └── energy_ml_parquet/        (clean ML dataset, partitioned by Year)
+│
+├── models/
+│   └── rf_energy_pipeline/       (saved PipelineModel)
+│
+├── presentation/
+│   └── Energy_Forecasting_PySpark_v4.pptx
+│
+├── report/
+│   └── final_report.pdf
 │
 ├── notebooks/
 │   ├── 01_Energy_Data_Exploration.ipynb
@@ -1162,11 +1135,17 @@ The HDFS storage directories are managed through Docker named volumes.
 - [x] Spark DataFrame processing implemented.
 - [x] Timestamp conversion and calendar feature engineering implemented.
 - [x] Final ML dataset prepared using Spark.
-- [x] Chronological training and testing split implemented.
-- [x] Linear Regression pipeline implemented.
-- [x] Random Forest pipeline implemented.
-- [x] Chronological model validation performed.
+- [x] Clean dataset cached and saved as Parquet partitioned by year.
+- [x] Spark performance experiments (RDD vs DataFrame, UDFs, shuffle partitions).
+- [x] Expanding-window validation (4 folds) and 2026 test set implemented.
+- [x] 4-stage Spark ML pipeline (SQLTransformer, VectorAssembler, StandardScaler, model).
+- [x] Linear Regression and Random Forest compared.
 - [x] Model evaluation using MAE, RMSE, and R² completed.
+- [x] Comparison with RTE's official forecasts.
+- [x] Residual analysis and feature importance.
+- [x] Lag features (window functions) and holiday flag (broadcast join).
+- [x] Hyperparameter tuning with ParamGridBuilder.
+- [x] Final PipelineModel saved and reloaded.
 - [x] Docker environment configured.
 - [x] HDFS cluster deployed using Docker Compose.
 - [x] One NameNode and two DataNodes configured.
